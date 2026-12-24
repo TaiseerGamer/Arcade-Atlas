@@ -1,0 +1,20 @@
+# Arcade Atlas (Firebase)
+
+Games, News, Updates and an Admin Panel. Hosted on GitHub Pages, saved in Firebase.
+Works on the free Spark plan.
+
+## Setup
+1. Go to https://console.firebase.google.com and create a project.
+2. Add a **Web app**. Copy its `firebaseConfig` values into `config.js`.
+3. **Authentication** > Get started > Sign-in method > enable **Google**.
+4. **Firestore Database** > Create database (production mode).
+5. In Firestore > **Rules**, paste `firestore.rules`, change `YOUR-EMAIL@gmail.com`, then **Publish**.
+6. Upload `index.html`, `style.css`, `script.js` and `config.js` to a GitHub repository.
+7. Repository Settings > Pages > Deploy from a branch > `main` / root.
+8. Firebase > Authentication > Settings > **Authorized domains** > add `USERNAME.github.io`.
+9. Open the site > Admin Panel > Sign in with Google.
+
+To add another admin, add their email to the list in the rules:
+`['you@gmail.com', 'friend@gmail.com']`
+
+Pictures are shrunk and stored in Firestore (GIFs become still images).

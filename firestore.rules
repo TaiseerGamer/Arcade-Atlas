@@ -1,0 +1,15 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Change this to your Google email.
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email in ['YOUR-EMAIL@gmail.com'];
+    }
+    match /games/{id}   { allow read: if true; allow write: if isAdmin(); }
+    match /news/{id}    { allow read: if true; allow write: if isAdmin(); }
+    match /updates/{id} { allow read: if true; allow write: if isAdmin(); }
+    match /private/{id} { allow read: if isAdmin(); }
+  }
+}
