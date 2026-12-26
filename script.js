@@ -1,6 +1,6 @@
 import {initializeApp} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
 import {getAuth,GoogleAuthProvider,signInWithPopup,signOut as firebaseSignOut,onAuthStateChanged} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
-import {getFirestore,collection,doc,addDoc,updateDoc,deleteDoc,getDoc,onSnapshot} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
+import {getFirestore,collection,doc,addDoc,updateDoc,deleteDoc,getDoc,setDoc,increment,onSnapshot} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 const PAGES={games:"Games",news:"News",updates:"Updates",admin:"Admin Panel"};
 const KINDS={games:"Game",news:"News post",updates:"Update"};
 const data={games:[],news:[],updates:[]}, loaded={};
@@ -42,37 +42,116 @@ function post(item,tag){
 }
 
 /* ---------- Pages ---------- */
-function gameCard(g){
-  const url=safeLink(str(g.link));
-  return el("article",{className:"card"},banner(g),el("div",{className:"body"},
-    el("span",{className:"tag"},catOf(g)),el("h3",{},str(g.title)),el("p",{},str(g.description)),
-    url?el("a",{className:"btn primary",href:url,target:"_blank",rel:"noopener noreferrer"},"▶ Play"):el("p",{},"Link unavailable")));
+/* ---------- Saved on this device ---------- */
+const read=(k,d)=>{try{return JSON.parse(localStorage.getItem("atlas-"+k))??d}catch{return d}};
+const write=(k,v)=>{try{localStorage.setItem("atlas-"+k,JSON.stringify(v))}catch{}};
+let favs=read("favs",[]),recent=read("recent",[]),votes=read("votes",{});
+let stats={},gameId="",gameTab="about",voting=false;
+
+/* ---------- Plays and ratings ---------- */
+const num=(id,k)=>Math.max(0,Number(stats[id]?.[k])||0);
+const rating=id=>{const up=num(id,"likes"),all=up+num(id,"dislikes");return all?Math.round(up/all*100):null};
+const statText={
+  plays:id=>"▶ "+num(id,"plays").toLocaleString(),
+  rating:id=>rating(id)===null?"👍 New":"👍 "+rating(id)+"%",
+  likes:id=>"👍 "+num(id,"likes"),
+  dislikes:id=>"👎 "+num(id,"dislikes")
+};
+const stat=(kind,id,tag="span")=>el(tag,{"data-stat":kind,"data-id":id},statText[kind](id));
+function patchStats(){
+  document.querySelectorAll("[data-stat]").forEach(n=>n.textContent=statText[n.getAttribute("data-stat")](n.getAttribute("data-id")));
+}
+async function bump(id,changes){
+  if(!db)return false;
+  const update={};for(const [k,v] of Object.entries(changes))update[k]=increment(v);
+  try{await setDoc(doc(db,"stats",id),update,{merge:true});return true}catch{return false}
+}
+
+/* ---------- Games list ---------- */
+function gameCard(g,i=0){
+  return el("a",{className:"card game",href:"#game-"+g.id,style:`--i:${Math.min(i,12)}`},
+    el("div",{className:"shot"},banner(g),Date.now()-g.created_at<6048e5?el("span",{className:"badge"},"NEW"):null),
+    el("div",{className:"body"},el("h3",{},str(g.title)),el("span",{className:"tag"},catOf(g)),
+      el("div",{className:"meta"},stat("rating",g.id),stat("plays",g.id))));
+}
+const shelf=(title,list)=>el("section",{},el("h2",{},title),el("div",{className:"grid"},...list.map(gameCard)));
+function hero(){
+  const g=[...data.games].sort((a,b)=>num(b.id,"plays")-num(a.id,"plays")||newest(a,b))[0];
+  return el("a",{className:"hero",href:"#game-"+g.id},banner(g),
+    el("div",{className:"hero-text"},el("span",{className:"badge"},"FEATURED"),el("h2",{},str(g.title)),el("span",{className:"btn primary"},"View game")));
 }
 function gameResults(){
   const box=$("results");if(!box)return;
   const q=query.toLowerCase();
-  const list=data.games.filter(g=>(filter==="All"||catOf(g)===filter)&&(str(g.title)+" "+str(g.description)).toLowerCase().includes(q));
+  const list=data.games.filter(g=>(filter==="All"||(filter==="★ Favorites"?favs.includes(g.id):catOf(g)===filter))&&(str(g.title)+" "+str(g.description)).toLowerCase().includes(q));
   const az=(a,b)=>str(a.title).localeCompare(str(b.title));
-  if(!list.length){box.replaceChildren(empty(!loaded.games?"Loading games…":data.games.length?"No games match your search.":"No games yet. Add the first one in the Admin Panel."));return}
-  if(sort==="category") box.replaceChildren(...categories(list).map(c=>el("section",{},el("h2",{},c),
-    el("div",{className:"grid"},...list.filter(g=>catOf(g)===c).sort(az).map(gameCard)))));
-  else box.replaceChildren(el("section",{},el("div",{className:"grid"},...list.sort(sort==="az"?az:newest).map(gameCard))));
+  if(!list.length){box.replaceChildren(empty(!loaded.games?"Loading games…":!data.games.length?"No games yet. Add the first one in the Admin Panel.":filter==="★ Favorites"&&!q?"No favorites yet. Open a game and press the star.":"No games match your search."));return}
+  const parts=[];
+  if(filter==="All"&&!q){
+    parts.push(hero());
+    const last=recent.map(id=>data.games.find(g=>g.id===id)).filter(Boolean).slice(0,4);
+    if(last.length)parts.push(shelf("Continue playing",last));
+  }
+  const by={az,new:newest,plays:(a,b)=>num(b.id,"plays")-num(a.id,"plays"),rating:(a,b)=>(rating(b.id)??-1)-(rating(a.id)??-1)};
+  if(sort==="category")parts.push(...categories(list).map(c=>shelf(c,list.filter(g=>catOf(g)===c).sort(az))));
+  else parts.push(shelf("Games",[...list].sort(by[sort])));
+  box.replaceChildren(...parts);
 }
 function chips(){
   const box=$("chips");if(!box)return;
-  const cats=["All",...categories(data.games)];
+  const cats=["All","★ Favorites",...categories(data.games)];
   if(!cats.includes(filter))filter="All";
   box.replaceChildren(...cats.map(c=>el("button",{ariaPressed:String(c===filter),onclick:()=>{filter=c;chips();gameResults()}},c)));
 }
 function gamesPage(v){
   const s=el("select",{ariaLabel:"Sort games",onchange:e=>{sort=e.target.value;gameResults()}},
-    el("option",{value:"category"},"By category"),el("option",{value:"az"},"A to Z"),el("option",{value:"new"},"Newest first"));
+    ...Object.entries({category:"By category",plays:"Most played",rating:"Top rated",new:"Newest first",az:"A to Z"}).map(([value,t])=>el("option",{value},t)));
   s.value=sort;
   v.append(el("div",{className:"toolbar"},el("div",{className:"row"},
-    el("input",{type:"search",placeholder:"Search games",ariaLabel:"Search games",value:query,oninput:e=>{query=e.target.value;gameResults()}}),s),
+    el("input",{type:"search",placeholder:"Search games",ariaLabel:"Search games",value:query,oninput:e=>{query=e.target.value;gameResults()}}),s,
+    el("button",{onclick:()=>{if(data.games.length)location.hash="game-"+data.games[Math.floor(Math.random()*data.games.length)].id}},"🎲 Surprise me")),
     el("div",{className:"row",id:"chips"})),el("div",{id:"results"}));
   chips();gameResults();
 }
+
+/* ---------- Game page ---------- */
+async function vote(id,choice){
+  if(voting)return;voting=true;
+  const before=votes[id],after=before===choice?undefined:choice;
+  const changes={};
+  if(before)changes[before]=-1;
+  if(after)changes[after]=1;
+  if(await bump(id,changes)){votes[id]=after;write("votes",votes);if(page==="game"&&gameId===id)render()}
+  voting=false;
+}
+function played(id){
+  recent=[id,...recent.filter(x=>x!==id)].slice(0,8);write("recent",recent);
+  bump(id,{plays:1});
+}
+function gamePage(v){
+  const back=el("a",{className:"btn",href:"#games"},"← All games");
+  const g=data.games.find(x=>x.id===gameId);
+  if(!g){v.append(back,empty(loaded.games?"This game isn't here anymore.":"Loading game…"));return}
+  const url=safeLink(str(g.link)),fav=favs.includes(g.id);
+  const news=data.updates.filter(u=>str(u.game).trim().toLowerCase()===str(g.title).trim().toLowerCase()).sort(newest);
+  const voteButton=(choice,kind,label)=>el("button",{ariaPressed:String(votes[g.id]===choice),ariaLabel:label,onclick:()=>vote(g.id,choice)},stat(kind,g.id));
+  const share=el("button",{onclick:async()=>{try{await navigator.clipboard.writeText(location.href);share.textContent="✓ Link copied"}catch{share.textContent="Copy the address bar"}}},"🔗 Share");
+  const tabButton=(k,t)=>el("button",{ariaPressed:String(gameTab===k),onclick:()=>{gameTab=k;render()}},t);
+  const info=(k,val)=>el("div",{},el("span",{},k),el("strong",{},val));
+  const similar=data.games.filter(x=>x.id!==g.id&&catOf(x)===catOf(g)).slice(0,4);
+  v.append(back,
+    el("div",{className:"gamehead"},el("div",{className:"shot"},banner(g)),
+      el("div",{className:"gameside"},el("h2",{},str(g.title)),el("span",{className:"tag"},catOf(g)),
+        url?el("a",{className:"btn primary play",href:url,target:"_blank",rel:"noopener noreferrer",onclick:()=>played(g.id)},"▶ Play"):el("p",{},"Link unavailable"),
+        el("div",{className:"row"},voteButton("likes","likes","Like"),voteButton("dislikes","dislikes","Dislike"),
+          el("button",{ariaPressed:String(fav),onclick:()=>{favs=fav?favs.filter(x=>x!==g.id):[...favs,g.id];write("favs",favs);render()}},fav?"★ Favorited":"☆ Favorite"),share))),
+    el("div",{className:"row tabs"},tabButton("about","About"),tabButton("updates","Updates ("+news.length+")")),
+    gameTab==="about"?el("section",{className:"about"},el("p",{},str(g.description)),
+      el("div",{className:"facts"},info("Plays",stat("plays",g.id)),info("Rating",stat("rating",g.id)),info("Added",date(g.created_at)),info("Category",catOf(g))))
+    :el("section",{className:"feed"},...(news.length?news.map(u=>post(u,"")):[empty("No updates for this game yet.")])),
+    ...(similar.length?[shelf("More like this",similar)]:[]));
+}
+
 function newsPage(v){
   v.append(el("h2",{},"News"));
   if(!data.news.length){v.append(empty(loaded.news?"No news yet.":"Loading news…"));return}
@@ -123,7 +202,7 @@ function editor(){
   if(kind==="games")fields.push(field("description","Description",{required:true,maxLength:600,rows:3},"textarea"),
     field("link","Game link (starts with https://)",{type:"url",required:true}));
   else{
-    if(kind==="updates")fields.push(field("game","Game name (optional)",{maxLength:100}));
+    if(kind==="updates")fields.push(field("game","Game name (pick one to show it on the game page)",{maxLength:100,list:"names"}),el("datalist",{id:"names"},...data.games.map(g=>el("option",{value:g.title}))));
     fields.push(field("body",kind==="news"?"News text":"What changed",{required:true,maxLength:5000,rows:6},"textarea"));
   }
   return el("form",{className:"panel",onsubmit:async e=>{
@@ -159,7 +238,7 @@ function adminList(){
     el("button",{onclick:()=>{resetForm();editing=x.id;notice="";render();scrollTo(0,0)}},"Edit"),
     el("button",{className:"danger",onclick:async()=>{
       if(confirmId!==x.id){confirmId=x.id;adminList();return}
-      try{await deleteDoc(doc(db,kind,x.id));if(editing===x.id)resetForm();render()}
+      try{await deleteDoc(doc(db,kind,x.id));if(kind==="games")deleteDoc(doc(db,"stats",x.id)).catch(()=>{});if(editing===x.id)resetForm();render()}
       catch{notice="Couldn't delete it. Try again.";render()}
     }},confirmId===x.id?"Confirm delete":"Delete"))):[empty("Nothing published here yet.")]));
 }
@@ -184,28 +263,42 @@ function adminPage(v){
 
 /* ---------- Routing and data ---------- */
 function render(){
-  $("nav").replaceChildren(...Object.entries(PAGES).map(([k,t])=>el("button",{ariaPressed:String(k===page),onclick:()=>go(k)},t)));
+  $("nav").replaceChildren(...Object.entries(PAGES).map(([k,t])=>el("button",{ariaPressed:String(k===page||(k==="games"&&page==="game")),onclick:()=>go(k)},t)));
   const v=$("view");v.replaceChildren();
-  ({games:gamesPage,news:newsPage,updates:updatesPage,admin:adminPage})[page](v);
+  ({games:gamesPage,game:gamePage,news:newsPage,updates:updatesPage,admin:adminPage})[page](v);
 }
-function go(p){page=p;confirmId=null;if(location.hash!=="#"+p)try{location.hash=p}catch{}render()}
-function fromHash(){const h=location.hash.slice(1);if(PAGES[h]&&h!==page){page=h;render()}}
-addEventListener("hashchange",fromHash);
+/* Animate only when the visitor moves to another page, not on live refreshes. */
+let enterTimer;
+function enter(){
+  const v=$("view");v.classList.remove("enter");void v.offsetWidth;v.classList.add("enter");
+  clearTimeout(enterTimer);enterTimer=setTimeout(()=>v.classList.remove("enter"),1200);
+}
+function route(){
+  const h=location.hash.slice(1);
+  if(h.startsWith("game-")){
+    if(gameId!==h.slice(5))gameTab="about";
+    page="game";gameId=h.slice(5);
+  }else page=PAGES[h]?h:"games";
+  confirmId=null;render();enter();scrollTo(0,0);
+}
+function go(p){if(location.hash==="#"+p)route();else location.hash=p}
+addEventListener("hashchange",route);
 function changed(kind){
   if(page==="games"&&kind==="games"){chips();gameResults()}
+  else if(page==="game"&&(kind==="games"||kind==="updates"))render();
   else if(page==="news"&&kind==="news"||page==="updates"&&kind!=="news")render();
   else if(page==="admin"&&isAdmin&&kind===tab)adminList(); // never rebuild a form being typed in
 }
 function start(){
-  if(PAGES[location.hash.slice(1)])page=location.hash.slice(1);
   const config=window.CONFIG;
   if(!config||config.projectId.includes("YOUR-")){
     $("status").textContent="Database not connected yet. Fill in config.js (see README).";
-    Object.assign(loaded,{games:true,news:true,updates:true});render();return;
+    Object.assign(loaded,{games:true,news:true,updates:true});route();return;
   }
   const app=initializeApp(config);
   auth=getAuth(app);db=getFirestore(app);
-  render();
+  route();
+  onSnapshot(collection(db,"stats"),snap=>{stats=Object.fromEntries(snap.docs.map(d=>[d.id,d.data()]));patchStats()},()=>{});
   onAuthStateChanged(auth,async next=>{
     user=next;isAdmin=false;
     if(user){

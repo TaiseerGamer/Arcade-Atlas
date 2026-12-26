@@ -11,5 +11,20 @@ service cloud.firestore {
     match /news/{id}    { allow read: if true; allow write: if isAdmin(); }
     match /updates/{id} { allow read: if true; allow write: if isAdmin(); }
     match /private/{id} { allow read: if isAdmin(); }
+
+    // Play and like counters. Visitors can only move a number by one step at a time.
+    function n(data, key) { return data.get(key, 0); }
+    function step(key, lowest) {
+      return n(request.resource.data, key) >= 0
+        && n(request.resource.data, key) - n(resource == null ? {} : resource.data, key) >= lowest
+        && n(request.resource.data, key) - n(resource == null ? {} : resource.data, key) <= 1;
+    }
+    match /stats/{id} {
+      allow read: if true;
+      allow create, update: if exists(/databases/$(database)/documents/games/$(id))
+        && request.resource.data.keys().hasOnly(['plays', 'likes', 'dislikes'])
+        && step('plays', 0) && step('likes', -1) && step('dislikes', -1);
+      allow delete: if isAdmin();
+    }
   }
 }
